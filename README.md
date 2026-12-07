@@ -41,6 +41,17 @@ kubectl_tenant apply --kubeconfig $TENANT_KUBECONFIG --kustomize ./deploy/tenant
 # Deploy the controller resources in the tenant cluster with the overlay in deploy/controller-tenant/overlay
 kubectl apply --kubeconfig $TENANT_KUBECONFIG --kustomize ./deploy/controller-tenant/overlay
 ```
+
+### Upgrading an existing installation
+Versions before this change granted the infra service account cluster-wide read access to PersistentVolumes through
+`kubevirt-csi-cluster-binding`. Applying the updated manifest does not delete resources that were removed from it.
+After upgrading an existing installation, remove the obsolete grant with:
+
+```bash
+kubectl delete clusterrolebinding kubevirt-csi-cluster-binding
+kubectl delete clusterrole kubevirt-csi-cluster
+```
+
 ### Plain Kubernetes
 The controller Deployments set `runAsNonRoot` but no UID, so OpenShift can assign one through its SCC. On plain Kubernetes the CSI sidecar images run as root by default, so add the component that sets the pod UID and GID to 1001 to the controller overlay:
 ```yaml

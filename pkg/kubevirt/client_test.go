@@ -15,6 +15,7 @@ import (
 	k8sv1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
@@ -45,6 +46,7 @@ const (
 	testClaimName2                  = "pvc-valid-data-volume2"
 	testClaimNameNotAllowed         = "pvc-valid-data-volume3"
 	testClaimNameDefault            = "pvc-default-storage-class"
+	testResizeClaimName             = "pvc-resize-test"
 	testNamespace                   = "test-namespace"
 	unboundTestClaimName            = "unbound-test-claim"
 	snapshotClassNotFoundNoDefault  = "unable to determine volume snapshot class name for snapshot creation, and default not allowed"
@@ -111,6 +113,106 @@ var _ = Describe("Client", func() {
 			dataVolume.Name = "test"
 			_, err := c.CreateDataVolume(context.Background(), testNamespace, dataVolume)
 			Expect(err).To(Equal(ErrInvalidVolume))
+		})
+	})
+
+	Context("resize", func() {
+		BeforeEach(func() {
+			c = NewFakeClient()
+		})
+
+		It("should complete when the PVC status capacity reaches the requested size", func() {
+			claim := createResizePersistentVolumeClaim(resource.MustParse("2Gi"), resource.MustParse("2Gi"))
+			addInfraObject(c, claim)
+
+			Expect(c.EnsureControllerResize(context.Background(), testNamespace, testResizeClaimName, time.Second)).To(Succeed())
+			Expect(persistentVolumeGetActions(c)).To(BeEmpty())
+		})
+
+		It("should complete when filesystem resize is pending for the requested size", func() {
+			claim := createResizePersistentVolumeClaim(resource.MustParse("2Gi"), resource.MustParse("1Gi"))
+			withResizeStatus(claim, resource.MustParse("2Gi"), k8sv1.ConditionTrue)
+			addInfraObject(c, claim)
+
+			Expect(c.EnsureControllerResize(context.Background(), testNamespace, testResizeClaimName, time.Second)).To(Succeed())
+			Expect(persistentVolumeGetActions(c)).To(BeEmpty())
+		})
+
+		It("should not complete when filesystem resize is pending for an earlier size", func() {
+			claim := createResizePersistentVolumeClaim(resource.MustParse("3Gi"), resource.MustParse("1Gi"))
+			withResizeStatus(claim, resource.MustParse("2Gi"), k8sv1.ConditionTrue)
+			addInfraObject(c, claim)
+
+			Expect(c.EnsureControllerResize(context.Background(), testNamespace, testResizeClaimName, 10*time.Millisecond)).To(HaveOccurred())
+			Expect(persistentVolumeGetActions(c)).To(BeEmpty())
+		})
+
+		It("should fail when the current controller resize reports an error condition", func() {
+			claim := createResizePersistentVolumeClaim(resource.MustParse("2Gi"), resource.MustParse("1Gi"))
+			withControllerResizeError(claim, resource.MustParse("2Gi"), "expansion is not supported")
+			addInfraObject(c, claim)
+
+			err := c.EnsureControllerResize(context.Background(), testNamespace, testResizeClaimName, 10*time.Millisecond)
+			Expect(err).To(MatchError(ContainSubstring("controller resize failed: expansion is not supported")))
+			Expect(persistentVolumeGetActions(c)).To(BeEmpty())
+		})
+
+		It("should fail when the current controller resize is infeasible", func() {
+			claim := createResizePersistentVolumeClaim(resource.MustParse("2Gi"), resource.MustParse("1Gi"))
+			withControllerResizeInfeasible(claim, resource.MustParse("2Gi"))
+			addInfraObject(c, claim)
+
+			err := c.EnsureControllerResize(context.Background(), testNamespace, testResizeClaimName, 10*time.Millisecond)
+			Expect(err).To(MatchError(ContainSubstring("controller resize failed with status: ControllerResizeInfeasible")))
+			Expect(persistentVolumeGetActions(c)).To(BeEmpty())
+		})
+
+		It("should not fail from a controller resize error for an earlier size", func() {
+			claim := createResizePersistentVolumeClaim(resource.MustParse("3Gi"), resource.MustParse("1Gi"))
+			withControllerResizeError(claim, resource.MustParse("2Gi"), "expansion is not supported")
+
+			done, err := controllerResizeComplete(claim, resource.MustParse("3Gi"))
+			Expect(done).To(BeFalse())
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		DescribeTable("should not complete when filesystem resize is not pending", func(conditionStatus k8sv1.ConditionStatus) {
+			claim := createResizePersistentVolumeClaim(resource.MustParse("2Gi"), resource.MustParse("1Gi"))
+			withResizeStatus(claim, resource.MustParse("2Gi"), conditionStatus)
+			addInfraObject(c, claim)
+
+			Expect(c.EnsureControllerResize(context.Background(), testNamespace, testResizeClaimName, 10*time.Millisecond)).To(HaveOccurred())
+			Expect(persistentVolumeGetActions(c)).To(BeEmpty())
+		},
+			Entry("when the condition is false", k8sv1.ConditionFalse),
+			Entry("when the condition is unknown", k8sv1.ConditionUnknown),
+		)
+
+		It("should time out when controller resize is not complete", func() {
+			claim := createResizePersistentVolumeClaim(resource.MustParse("2Gi"), resource.MustParse("1Gi"))
+			addInfraObject(c, claim)
+
+			Expect(c.EnsureControllerResize(context.Background(), testNamespace, testResizeClaimName, 10*time.Millisecond)).To(HaveOccurred())
+			Expect(persistentVolumeGetActions(c)).To(BeEmpty())
+		})
+
+		It("should complete after a subsequent PVC read reports the resized status", func() {
+			incomplete := createResizePersistentVolumeClaim(resource.MustParse("2Gi"), resource.MustParse("1Gi"))
+			complete := createResizePersistentVolumeClaim(resource.MustParse("2Gi"), resource.MustParse("2Gi"))
+			addInfraObject(c, incomplete)
+
+			var callCount int32
+			fakeClient := c.infraKubernetesClient.(*k8sfake.Clientset)
+			fakeClient.PrependReactor("get", "persistentvolumeclaims", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if atomic.AddInt32(&callCount, 1) == 1 {
+					return true, incomplete, nil
+				}
+				return true, complete, nil
+			})
+
+			Expect(c.EnsureControllerResize(context.Background(), testNamespace, testResizeClaimName, 1100*time.Millisecond)).To(Succeed())
+			Expect(atomic.LoadInt32(&callCount)).To(BeNumerically(">=", 2))
+			Expect(persistentVolumeGetActions(c)).To(BeEmpty())
 		})
 	})
 
@@ -430,6 +532,82 @@ func createPersistentVolumeClaim(name, volumeName string, storageClassName *stri
 		pvc.Spec.StorageClassName = storageClassName
 	}
 	return pvc
+}
+
+func createResizePersistentVolumeClaim(requestedSize, statusSize resource.Quantity) *k8sv1.PersistentVolumeClaim {
+	return &k8sv1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testResizeClaimName,
+			Namespace: testNamespace,
+			Labels:    map[string]string{"test": "test"},
+		},
+		Spec: k8sv1.PersistentVolumeClaimSpec{
+			VolumeName: testVolumeName,
+			Resources: k8sv1.VolumeResourceRequirements{
+				Requests: k8sv1.ResourceList{
+					k8sv1.ResourceStorage: requestedSize,
+				},
+			},
+		},
+		Status: k8sv1.PersistentVolumeClaimStatus{
+			Capacity: k8sv1.ResourceList{
+				k8sv1.ResourceStorage: statusSize,
+			},
+		},
+	}
+}
+
+func withResizeStatus(claim *k8sv1.PersistentVolumeClaim, allocatedSize resource.Quantity, conditionStatus k8sv1.ConditionStatus) *k8sv1.PersistentVolumeClaim {
+	claim.Status.AllocatedResources = k8sv1.ResourceList{
+		k8sv1.ResourceStorage: allocatedSize,
+	}
+	claim.Status.Conditions = []k8sv1.PersistentVolumeClaimCondition{{
+		Type:   k8sv1.PersistentVolumeClaimFileSystemResizePending,
+		Status: conditionStatus,
+	}}
+	return claim
+}
+
+func withControllerResizeError(claim *k8sv1.PersistentVolumeClaim, allocatedSize resource.Quantity, message string) *k8sv1.PersistentVolumeClaim {
+	claim.Status.AllocatedResources = k8sv1.ResourceList{
+		k8sv1.ResourceStorage: allocatedSize,
+	}
+	claim.Status.Conditions = []k8sv1.PersistentVolumeClaimCondition{{
+		Type:    k8sv1.PersistentVolumeClaimControllerResizeError,
+		Status:  k8sv1.ConditionTrue,
+		Message: message,
+	}}
+	return claim
+}
+
+func withControllerResizeInfeasible(claim *k8sv1.PersistentVolumeClaim, allocatedSize resource.Quantity) *k8sv1.PersistentVolumeClaim {
+	claim.Status.AllocatedResources = k8sv1.ResourceList{
+		k8sv1.ResourceStorage: allocatedSize,
+	}
+	claim.Status.AllocatedResourceStatuses = map[k8sv1.ResourceName]k8sv1.ClaimResourceStatus{
+		k8sv1.ResourceStorage: k8sv1.PersistentVolumeClaimControllerResizeInfeasible,
+	}
+	return claim
+}
+
+func persistentVolumeGetActions(c *client) []k8stesting.Action {
+	var actions []k8stesting.Action
+	fakeClient, ok := c.infraKubernetesClient.(*k8sfake.Clientset)
+	if !ok {
+		return nil
+	}
+	for _, action := range fakeClient.Actions() {
+		if action.GetVerb() == "get" && action.GetResource().Resource == "persistentvolumes" {
+			actions = append(actions, action)
+		}
+	}
+	return actions
+}
+
+func addInfraObject(c *client, object runtime.Object) {
+	fakeClient, ok := c.infraKubernetesClient.(*k8sfake.Clientset)
+	Expect(ok).To(BeTrue())
+	Expect(fakeClient.Tracker().Add(object)).To(Succeed())
 }
 
 func createStorageClass(name, provisioner string, isDefault bool) *storagev1.StorageClass {

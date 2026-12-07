@@ -386,26 +386,46 @@ func (c *client) EnsureSnapshotReady(ctx context.Context, namespace, name string
 
 // EnsureControllerResize checks that a ControllerExpandVolume is finished on the infra storage, checks for 2 minutes
 func (c *client) EnsureControllerResize(ctx context.Context, namespace, claimName string, timeout time.Duration) error {
-	pvc, err := c.GetPersistentVolumeClaim(ctx, namespace, claimName)
-	if err != nil {
-		return err
-	}
-	pvName := pvc.Spec.VolumeName
 	return wait.PollUntilContextTimeout(ctx, time.Second, timeout, true, func(ctx context.Context) (done bool, err error) {
-		pvcSize := pvc.Spec.Resources.Requests[k8sv1.ResourceStorage]
-		pv, err := c.infraKubernetesClient.CoreV1().PersistentVolumes().Get(ctx, pvName, metav1.GetOptions{})
+		pvc, err := c.GetPersistentVolumeClaim(ctx, namespace, claimName)
 		if err != nil {
-			return false, fmt.Errorf("error fetching pv %q for resizing %v", pvName, err)
+			return false, err
 		}
-		pvSize := pv.Spec.Capacity[k8sv1.ResourceStorage]
-		// If pv size is greater or equal to requested size that means controller resize is finished
-		// https://github.com/kubernetes/kubernetes/blob/6a17858ff9be5601149ded54eb33280adc2783b3/test/e2e/storage/testsuites/volume_expand.go#L419
-		if pvSize.Cmp(pvcSize) >= 0 {
-			return true, nil
+		pvcSize := pvc.Spec.Resources.Requests[k8sv1.ResourceStorage]
+		done, resizeErr := controllerResizeComplete(pvc, pvcSize)
+		if resizeErr != nil || done {
+			return done, resizeErr
 		}
-
 		return false, nil
 	})
+}
+
+func controllerResizeComplete(pvc *k8sv1.PersistentVolumeClaim, requestedSize resource.Quantity) (bool, error) {
+	if statusSize, exists := pvc.Status.Capacity[k8sv1.ResourceStorage]; exists && statusSize.Cmp(requestedSize) >= 0 {
+		return true, nil
+	}
+
+	allocatedSize, exists := pvc.Status.AllocatedResources[k8sv1.ResourceStorage]
+	if !exists || allocatedSize.Cmp(requestedSize) < 0 {
+		return false, nil
+	}
+
+	for _, condition := range pvc.Status.Conditions {
+		if condition.Type == k8sv1.PersistentVolumeClaimControllerResizeError && condition.Status == k8sv1.ConditionTrue {
+			return false, fmt.Errorf("controller resize failed: %s", condition.Message)
+		}
+	}
+
+	if status := pvc.Status.AllocatedResourceStatuses[k8sv1.ResourceStorage]; status == k8sv1.PersistentVolumeClaimControllerResizeInfeasible {
+		return false, fmt.Errorf("controller resize failed with status: %s", status)
+	}
+
+	for _, condition := range pvc.Status.Conditions {
+		if condition.Type == k8sv1.PersistentVolumeClaimFileSystemResizePending && condition.Status == k8sv1.ConditionTrue {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ListVirtualMachines fetches a list of VMIs from the passed in namespace
