@@ -164,12 +164,17 @@ func getAccessMode(caps []*csi.VolumeCapability) (isBlock, isRWX bool, err error
 			}
 
 			if am := capability.GetAccessMode(); am != nil {
-				isRWX, err = hasRWXCapabiltyAccessMode(am)
+				rwx, err := hasRWXCapabiltyAccessMode(am)
+				if err != nil {
+					return false, false, err
+				}
+				// One capability per access mode of the PVC, so any of them can ask for RWX.
+				isRWX = isRWX || rwx
 			}
 		}
 	}
 
-	return isBlock, isRWX, err
+	return isBlock, isRWX, nil
 }
 
 // hasRWXCapabiltyAccessMode will return whether a volume is RWX. It may also
