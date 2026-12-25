@@ -1574,3 +1574,33 @@ func (c *detachSkipClient) EnsureVolumeRemovedVMI(_ context.Context,
 	c.ensureVMICnt++
 	return true, nil // volume absent from VMI status
 }
+
+var _ = Describe("getAccessMode", func() {
+	capsFor := func(modes ...csi.VolumeCapability_AccessMode_Mode) []*csi.VolumeCapability {
+		var caps []*csi.VolumeCapability
+		for _, mode := range modes {
+			caps = append(caps, &csi.VolumeCapability{AccessMode: &csi.VolumeCapability_AccessMode{Mode: mode}})
+		}
+		return caps
+	}
+	rwo := csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER
+	rwx := csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER
+	unknown := csi.VolumeCapability_AccessMode_UNKNOWN
+
+	DescribeTable("should report RWX if any capability is RWX", func(modes ...csi.VolumeCapability_AccessMode_Mode) {
+		_, isRWX, err := getAccessMode(capsFor(modes...))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(isRWX).To(BeTrue())
+	},
+		Entry("RWX last", rwo, rwx),
+		Entry("RWX first", rwx, rwo),
+	)
+
+	DescribeTable("should reject an unknown access mode", func(modes ...csi.VolumeCapability_AccessMode_Mode) {
+		_, _, err := getAccessMode(capsFor(modes...))
+		Expect(err).To(HaveOccurred())
+	},
+		Entry("last", rwo, unknown),
+		Entry("first", unknown, rwo),
+	)
+})
