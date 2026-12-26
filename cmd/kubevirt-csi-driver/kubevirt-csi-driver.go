@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	klog "k8s.io/klog/v2"
@@ -58,6 +59,7 @@ func parseConfig(args []string) (*config, error) {
 	fs.BoolVar(&cfg.runControllerService, "run-controller-service", true, "Specifies whether or not to run the controller service, the default is true")
 	fs.BoolVar(&cfg.enableVMIHotplugFallback, "enable-vmi-hotplug-fallback", true, "Specifies whether or not to hot-unplug a volume from a VM-owned VMI when it is not in the VM spec. Requires the KubeVirt HotplugVolumes feature gate; set to false with DeclarativeHotplugVolumes. The default is true")
 	fs.DurationVar(&cfg.dvProvisioningCheckTimeout, "dv-provisioning-check-timeout", 30*time.Second, "How long CreateVolume waits to detect a definitive provisioning failure (e.g. quota exceeded) on the management cluster before returning success optimistically. Must be less than the external-provisioner --timeout value.")
+	fs.BoolVar(&cfg.enableTopology, "enable-topology", false, "Specifies whether or not to report the zone (the "+corev1.LabelTopologyZone+" label) of tenant nodes and of new volumes. Set it on both the controller and the node service, and only when the tenant nodes have the label: external-provisioner creates no volumes for a node without a zone. The default is false")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -136,9 +138,11 @@ func configureControllerService(cfg *config, driver *service.KubevirtCSIDriver) 
 			storageClassEnforcement,
 			cfg.enableVMIHotplugFallback,
 			cfg.dvProvisioningCheckTimeout,
+			cfg.enableTopology,
 		).
 		WithIdentityService(
 			identityClientset,
+			cfg.enableTopology,
 		), nil
 }
 
@@ -165,12 +169,19 @@ func configureNodeService(cfg *config, driver *service.KubevirtCSIDriver) (*serv
 	}
 	klog.Infof("Node name: %q, Node ID: %q", cfg.nodeName, nodeID)
 
+	zone := ""
+	if cfg.enableTopology {
+		zone = resolveNodeZone(node)
+	}
+
 	return driver.
 		WithNodeService(
 			nodeID,
+			zone,
 		).
 		WithIdentityService(
 			tenantClientset,
+			cfg.enableTopology,
 		), nil
 }
 
@@ -232,6 +243,21 @@ func parseLabels(cfg *config) (map[string]string, error) {
 	}
 
 	return infraClusterLabelsMap, nil
+}
+
+// resolveNodeZone returns the zone of the node. When the node has no zone label
+// or an empty one it logs a warning and returns "", so that the driver still
+// starts and volumes without a zone, such as those made before topology was
+// enabled, can be used on the node. A volume with a zone cannot be used there.
+func resolveNodeZone(node *corev1.Node) string {
+	zone := node.Labels[corev1.LabelTopologyZone]
+	if zone == "" {
+		klog.Warningf("Node %q has no value for label %q, so it reports no zone and no new volumes can be provisioned for it. "+
+			"The label is read once at start: after setting it, restart the kubevirt-csi-node pod on this node", node.Name, corev1.LabelTopologyZone)
+		return ""
+	}
+	klog.Infof("Node %q is in zone %q", node.Name, zone)
+	return zone
 }
 
 // resolveNodeID resolves the infra cluster VM name and namespace from the node's providerID or annotations.

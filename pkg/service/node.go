@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	mount "k8s.io/mount-utils"
 	utilexec "k8s.io/utils/exec"
 
@@ -36,6 +37,7 @@ var (
 type NodeService struct {
 	csi.UnimplementedNodeServer
 	nodeID           string
+	zone             string
 	deviceLister     DeviceLister
 	fsMaker          FsMaker
 	mounter          mounter.Mounter
@@ -103,9 +105,10 @@ var NewFsMaker = func() FsMaker {
 	})
 }
 
-func NewNodeService(nodeId string) *NodeService {
+func NewNodeService(nodeId, zone string) *NodeService {
 	return &NodeService{
 		nodeID:           nodeId,
+		zone:             zone,
 		deviceLister:     NewDeviceLister(),
 		devicePathGetter: NewDevicePathGetter(),
 		fsMaker:          NewFsMaker(),
@@ -507,10 +510,17 @@ func (n *NodeService) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandV
 	return &csi.NodeExpandVolumeResponse{}, nil
 }
 
-// NodeGetInfo returns the node ID
+// NodeGetInfo returns the node ID and, when the node service has one, the zone
+// of the node
 func (n *NodeService) NodeGetInfo(context.Context, *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	// the nodeID is the VM's ID in kubevirt or VMI.spec.domain.firmware.uuid
-	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
+	res := &csi.NodeGetInfoResponse{NodeId: n.nodeID}
+	if n.zone != "" {
+		res.AccessibleTopology = &csi.Topology{
+			Segments: map[string]string{corev1.LabelTopologyZone: n.zone},
+		}
+	}
+	return res, nil
 }
 
 // NodeGetCapabilities returns the supported capabilities of the node service

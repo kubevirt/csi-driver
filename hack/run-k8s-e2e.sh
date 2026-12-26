@@ -16,6 +16,8 @@ set -e
 export TENANT_CLUSTER_NAME=${TENANT_CLUSTER_NAME:-kvcluster}
 export TENANT_CLUSTER_NAMESPACE=${TENANT_CLUSTER_NAMESPACE:-kvcluster}
 export KUBEVIRTCI_TAG=${KUBEVIRTCI_TAG:-2602020920-45c87e16}
+# Deploy the driver with topology enabled, see hack/common.sh
+export ENABLE_TOPOLOGY=true
 
 test_pod=${TENANT_CLUSTER_NAME}-k8s-e2e-suite-runnner
 test_driver_cm=${TENANT_CLUSTER_NAME}-test-driver
@@ -39,6 +41,25 @@ function ensure_cluster_up {
         echo "Cluster not running, starting cluster"
 	make cluster-up
     fi
+}
+
+# Gives all tenant nodes the same zone, because one of the tests shares a volume
+# between two nodes. The driver reads the label once, when it starts, so this
+# must run before the driver is deployed and after all nodes have joined.
+function label_tenant_nodes {
+    local vms nodes
+    vms=$(./kubevirtci kubectl get vmi -n $TENANT_CLUSTER_NAMESPACE -o name | grep -c "^virtualmachineinstance")
+    for _ in $(seq 60); do
+        nodes=$(./kubevirtci kubectl-tenant get nodes -o name | grep -c "^node/") || true
+        if [[ "$nodes" -ge "$vms" ]]; then
+            ./kubevirtci kubectl-tenant label nodes --all --overwrite topology.kubernetes.io/zone=zone-a
+            return
+        fi
+        echo "Waiting for tenant nodes to join: $nodes of $vms"
+        sleep 5
+    done
+    echo "Not all tenant nodes joined"
+    exit 1
 }
 
 function ensure_synced {
@@ -174,6 +195,7 @@ function make_control_plane_schedulable() {
 
 trap cleanup EXIT SIGSTOP SIGKILL SIGTERM
 ensure_cluster_up
+label_tenant_nodes
 ensure_synced
 make_control_plane_schedulable
 create_test_driver_cm

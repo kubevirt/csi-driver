@@ -28,6 +28,9 @@ KUBECTL=${KUBECTL:-}
 TEST_PATH="tests/functional"
 TEST_OUT_PATH=_out
 JOB_TYPE=${JOB_TYPE:-}
+# Set to true to deploy the driver with --enable-topology and a storage class
+# with late binding. The tenant nodes need a zone label before the deployment.
+ENABLE_TOPOLOGY=${ENABLE_TOPOLOGY:-false}
 
 
 KUBECTL=$(which kubectl 2> /dev/null) || true
@@ -85,6 +88,29 @@ parameters:
   infraStorageClassName: $2
   bus: scsi
 END
+if [ "$ENABLE_TOPOLOGY" = "true" ]; then
+  echo "volumeBindingMode: WaitForFirstConsumer" >> ./deploy/$1/dev-overlay/storageclass.yaml
+fi
+}
+
+# Adds a patch that enables topology in the csi-driver container, the first one
+# of the workload, to the end of the kustomization of a dev overlay.
+function cluster::generate_topology_patch() {
+  if [ "$ENABLE_TOPOLOGY" != "true" ]; then
+    return
+  fi
+  cat <<- END >> ./deploy/$1/dev-overlay/kustomization.yaml
+- target:
+    kind: $2
+    name: $3
+  patch: |-
+    - op: test
+      path: /spec/template/spec/containers/0/name
+      value: csi-driver
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: "--enable-topology=true"
+END
 }
 
 function cluster::generate_tenant_dev_kustomization() {
@@ -97,6 +123,7 @@ patches:
 - path: node.yaml
 - path: storageclass.yaml
 END
+  cluster::generate_topology_patch "tenant" "DaemonSet" "kubevirt-csi-node"
 }
 
 function cluster::generate_controller_dev_kustomization() {
@@ -109,6 +136,7 @@ components:
 patches:
 - path: controller.yaml
 END
+  cluster::generate_topology_patch "$1" "Deployment" "kubevirt-csi-controller"
 }
 
 function tenant::deploy_csidriver_namespace() {

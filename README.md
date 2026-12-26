@@ -196,6 +196,19 @@ Enable HotplugVolumes feature gate:
 
 If the infra cluster uses the DeclarativeHotplugVolumes feature gate instead of HotplugVolumes, start the controller with `--enable-vmi-hotplug-fallback=false`. Without HotplugVolumes, virt-api rejects a VMI-level hot-unplug on a VMI owned by a VM, and the controller otherwise falls back to that call when a volume is not in the VM spec.
 
+### Topology
+A volume of this driver is a disk in the infra cluster. When the infra storage is local to a node or a zone, the disk can only be attached to VMs in that zone. With `--enable-topology` the driver tells the tenant cluster, so that a pod is only scheduled to a tenant node where its volume can be attached. The flag is off by default. To use it:
+
+1. Label every tenant node with the zone of its VM, `topology.kubernetes.io/zone=<zone>`.
+2. Add `--enable-topology=true` to the arguments of the `csi-driver` container in both the `kubevirt-csi-controller` Deployment and the `kubevirt-csi-node` DaemonSet.
+3. Set `volumeBindingMode: WaitForFirstConsumer` on the tenant StorageClass. A new volume then gets the zone of the node that the scheduler chose for the pod.
+
+The driver only reports the zone to the tenant cluster, it does not place the disk in the infra cluster. The infra storage class must do that, for example with `volumeBindingMode: WaitForFirstConsumer`. With node-local infra storage, use one zone for each infra node.
+
+The driver reads the label once, when it starts. A node without the label, or with an empty one, reports no zone and logs a warning. Only volumes without a zone can be used there, for example those made before the flag was turned on. A pod whose volume has a zone cannot be scheduled to that node, and external-provisioner refuses to create a volume for a pod on it. When a node is labelled or its zone changes later, restart the `kubevirt-csi-node` pod on it.
+
+PersistentVolumes that exist when the flag is turned on do not get a zone.
+
 ## Building the binaries
 
 If you want to build the driver yourself, you can do so with the following command from the root directory:

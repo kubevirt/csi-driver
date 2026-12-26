@@ -43,6 +43,22 @@ var _ = Describe("IdentityService", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.Capabilities).Should(Not(BeEmpty()))
 		})
+		DescribeTable("should report the services", func(enableTopology bool, expected ...csi.PluginCapability_Service_Type) {
+			underTest.enableTopology = enableTopology
+			res, err := underTest.GetPluginCapabilities(context.Background(), &csi.GetPluginCapabilitiesRequest{})
+			Expect(err).NotTo(HaveOccurred())
+			var services []csi.PluginCapability_Service_Type
+			for _, capability := range res.Capabilities {
+				if service := capability.GetService(); service != nil {
+					services = append(services, service.GetType())
+				}
+			}
+			Expect(services).To(ConsistOf(expected))
+			Expect(res.Capabilities).To(HaveLen(len(expected) + 2)) // online and offline expansion
+		},
+			Entry("without topology", false, csi.PluginCapability_Service_CONTROLLER_SERVICE),
+			Entry("with topology", true, csi.PluginCapability_Service_CONTROLLER_SERVICE, csi.PluginCapability_Service_VOLUME_ACCESSIBILITY_CONSTRAINTS),
+		)
 	})
 
 	Describe("Call Probe", func() {

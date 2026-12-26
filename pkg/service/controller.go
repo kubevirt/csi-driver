@@ -56,6 +56,8 @@ type ControllerService struct {
 	// startup.  A zero value (the default) falls back to
 	// defaultDVProvisioningCheckTimeout.
 	dvProvisioningCheckTimeout time.Duration
+	// enableTopology makes CreateVolume answer with the zone of the volume.
+	enableTopology bool
 }
 
 // provisioningCheckTimeout returns the effective DataVolume provisioning check
@@ -94,6 +96,7 @@ func NewControllerService(
 	storageClassEnforcement util.StorageClassEnforcement,
 	vmiHotplugFallback bool,
 	dvProvisioningCheckTimeout time.Duration,
+	enableTopology bool,
 ) *ControllerService {
 	return &ControllerService{
 		virtClient:                 virtClient,
@@ -102,6 +105,7 @@ func NewControllerService(
 		storageClassEnforcement:    storageClassEnforcement,
 		vmiHotplugFallback:         vmiHotplugFallback,
 		dvProvisioningCheckTimeout: dvProvisioningCheckTimeout,
+		enableTopology:             enableTopology,
 	}
 }
 
@@ -208,6 +212,14 @@ func (c *ControllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 	isRWX, err := c.validateCreateVolumeRequest(req)
 	if err != nil {
 		return nil, err
+	}
+
+	var topology []*csi.Topology
+	if c.enableTopology {
+		topology, err = accessibleTopology(req.GetAccessibilityRequirements())
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Prepare parameters for the DataVolume
@@ -325,8 +337,32 @@ func (c *ControllerService) CreateVolume(ctx context.Context, req *csi.CreateVol
 				busParameter:    string(bus),
 				serialParameter: serial,
 			},
-			ContentSource: req.GetVolumeContentSource(),
+			ContentSource:      req.GetVolumeContentSource(),
+			AccessibleTopology: topology,
 		},
+	}, nil
+}
+
+// accessibleTopology returns the zone a new volume is accessible from: the zone
+// of the first preferred topology or, when none is preferred, of the first
+// requisite one. With the volume binding mode WaitForFirstConsumer, the first
+// preferred topology is that of the node the scheduler selected.
+// It returns nil when the request has no topology, and an error when the
+// topology to use has no zone, because the volume would get no node affinity.
+func accessibleTopology(requirement *csi.TopologyRequirement) ([]*csi.Topology, error) {
+	topologies := requirement.GetPreferred()
+	if len(topologies) == 0 {
+		topologies = requirement.GetRequisite()
+	}
+	if len(topologies) == 0 {
+		return nil, nil
+	}
+	zone := topologies[0].GetSegments()[corev1.LabelTopologyZone]
+	if zone == "" {
+		return nil, status.Errorf(codes.InvalidArgument, "requested topology has no value for %q", corev1.LabelTopologyZone)
+	}
+	return []*csi.Topology{
+		{Segments: map[string]string{corev1.LabelTopologyZone: zone}},
 	}, nil
 }
 

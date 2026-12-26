@@ -56,6 +56,7 @@ components:
 patches:
 - path: controller.yaml
 END
+  cluster::generate_topology_patch "$1" "Deployment" "kubevirt-csi-controller"
 }
 
 # ******************************************************

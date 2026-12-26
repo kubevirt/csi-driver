@@ -338,6 +338,102 @@ var _ = Describe("CreateVolume", func() {
 	})
 })
 
+var _ = Describe("CreateVolume topology", func() {
+	const zoneLabel = "topology.kubernetes.io/zone"
+
+	topologies := func(zones ...string) []*csi.Topology {
+		var result []*csi.Topology
+		for _, zone := range zones {
+			result = append(result, &csi.Topology{Segments: map[string]string{zoneLabel: zone}})
+		}
+		return result
+	}
+
+	DescribeTable("should answer with the zone of the first preferred or else requisite topology", func(preferred, requisite []string, expected string) {
+		mock := &ControllerClientMock{}
+		controller := ControllerService{
+			virtClient:              mock,
+			infraClusterNamespace:   testInfraNamespace,
+			infraClusterLabels:      testInfraLabels,
+			storageClassEnforcement: storageClassEnforcement,
+			enableTopology:          true,
+		}
+		request := getCreateVolumeRequest(getVolumeCapability(corev1.PersistentVolumeFilesystem, csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER))
+		request.AccessibilityRequirements = &csi.TopologyRequirement{
+			Preferred: topologies(preferred...),
+			Requisite: topologies(requisite...),
+		}
+
+		By("creating the DataVolume")
+		response, err := controller.CreateVolume(context.TODO(), request)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(response.GetVolume().GetAccessibleTopology()).To(HaveLen(1))
+		Expect(response.GetVolume().GetAccessibleTopology()[0].GetSegments()).To(Equal(map[string]string{zoneLabel: expected}))
+
+		By("finding the DataVolume from an earlier try")
+		Expect(mock.datavolumes).To(HaveLen(1))
+		mock.FailCreateDataVolume = true
+		response, err = controller.CreateVolume(context.TODO(), request)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(response.GetVolume().GetAccessibleTopology()).To(HaveLen(1))
+		Expect(response.GetVolume().GetAccessibleTopology()[0].GetSegments()).To(Equal(map[string]string{zoneLabel: expected}))
+	},
+		Entry("both zones, zone-b preferred", []string{"zone-b", "zone-a"}, []string{"zone-a", "zone-b"}, "zone-b"),
+		Entry("both zones, zone-a preferred", []string{"zone-a", "zone-b"}, []string{"zone-a", "zone-b"}, "zone-a"),
+		Entry("strict topology", []string{"zone-b"}, []string{"zone-b"}, "zone-b"),
+		Entry("only requisite", nil, []string{"zone-a"}, "zone-a"),
+	)
+
+	DescribeTable("should refuse a topology without a zone", func(requirement *csi.TopologyRequirement) {
+		mock := &ControllerClientMock{}
+		controller := ControllerService{
+			virtClient:              mock,
+			infraClusterNamespace:   testInfraNamespace,
+			infraClusterLabels:      testInfraLabels,
+			storageClassEnforcement: storageClassEnforcement,
+			enableTopology:          true,
+		}
+		request := getCreateVolumeRequest(getVolumeCapability(corev1.PersistentVolumeFilesystem, csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER))
+		request.AccessibilityRequirements = requirement
+
+		response, err := controller.CreateVolume(context.TODO(), request)
+		Expect(status.Code(err)).To(Equal(codes.InvalidArgument))
+		Expect(response).To(BeNil())
+		Expect(mock.datavolumes).To(BeEmpty())
+	},
+		Entry("preferred", &csi.TopologyRequirement{Preferred: []*csi.Topology{{}}}),
+		Entry("only requisite", &csi.TopologyRequirement{Requisite: []*csi.Topology{{}}}),
+	)
+
+	It("should answer without a topology when the request has none", func() {
+		controller := ControllerService{
+			virtClient:              &ControllerClientMock{},
+			infraClusterNamespace:   testInfraNamespace,
+			infraClusterLabels:      testInfraLabels,
+			storageClassEnforcement: storageClassEnforcement,
+			enableTopology:          true,
+		}
+		response, err := controller.CreateVolume(context.TODO(), getCreateVolumeRequest(getVolumeCapability(corev1.PersistentVolumeFilesystem, csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER)))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(response.GetVolume().GetAccessibleTopology()).To(BeEmpty())
+	})
+
+	It("should answer without a topology when topology is not enabled", func() {
+		controller := ControllerService{
+			virtClient:              &ControllerClientMock{},
+			infraClusterNamespace:   testInfraNamespace,
+			infraClusterLabels:      testInfraLabels,
+			storageClassEnforcement: storageClassEnforcement,
+		}
+		request := getCreateVolumeRequest(getVolumeCapability(corev1.PersistentVolumeFilesystem, csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER))
+		request.AccessibilityRequirements = &csi.TopologyRequirement{Preferred: topologies("zone-b", "zone-a")}
+
+		response, err := controller.CreateVolume(context.TODO(), request)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(response.GetVolume().GetAccessibleTopology()).To(BeEmpty())
+	})
+})
+
 var _ = DescribeTable("ControllerService provisioningCheckTimeout",
 	func(configured time.Duration, expected time.Duration) {
 		svc := &ControllerService{dvProvisioningCheckTimeout: configured}

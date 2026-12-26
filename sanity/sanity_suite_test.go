@@ -62,6 +62,7 @@ var _ = ginkgo.BeforeSuite(func() {
 	driver := service.NewKubevirtCSIDriver().
 		WithIdentityService(
 			identityClientset,
+			true, // enableTopology
 		).
 		WithControllerService(
 			virtClient,
@@ -69,10 +70,12 @@ var _ = ginkgo.BeforeSuite(func() {
 			infraClusterLabelsMap,
 			storagClassEnforcement,
 			true,
-			0, // use defaultDVProvisioningCheckTimeout
+			0,    // use defaultDVProvisioningCheckTimeout
+			true, // enableTopology
 		).
 		WithNodeService(
 			getKey(infraClusterNamespace, nodeID),
+			"zone-a",
 		)
 	gomega.Expect(err).ToNot(gomega.HaveOccurred())
 

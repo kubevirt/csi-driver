@@ -21,11 +21,12 @@ func (p *connectivityProbe) Probe() error {
 	return err
 }
 
-func NewIdentityService(clientset kubernetes.Interface) *IdentityService {
+func NewIdentityService(clientset kubernetes.Interface, enableTopology bool) *IdentityService {
 	return &IdentityService{
 		connectivityProbe: &connectivityProbe{
 			clientset: clientset,
 		},
+		enableTopology: enableTopology,
 	}
 }
 
@@ -33,6 +34,8 @@ func NewIdentityService(clientset kubernetes.Interface) *IdentityService {
 type IdentityService struct {
 	csi.UnimplementedIdentityServer
 	connectivityProbe connectivityProbeInterface
+	// enableTopology reports that volumes are not accessible from every node.
+	enableTopology bool
 }
 
 var _ csi.IdentityServer = &IdentityService{}
@@ -47,7 +50,7 @@ func (i *IdentityService) GetPluginInfo(context.Context, *csi.GetPluginInfoReque
 
 // GetPluginCapabilities declares the plugins capabilities
 func (i *IdentityService) GetPluginCapabilities(context.Context, *csi.GetPluginCapabilitiesRequest) (*csi.GetPluginCapabilitiesResponse, error) {
-	return &csi.GetPluginCapabilitiesResponse{
+	res := &csi.GetPluginCapabilitiesResponse{
 		Capabilities: []*csi.PluginCapability{
 			{
 				Type: &csi.PluginCapability_Service_{
@@ -71,7 +74,17 @@ func (i *IdentityService) GetPluginCapabilities(context.Context, *csi.GetPluginC
 				},
 			},
 		},
-	}, nil
+	}
+	if i.enableTopology {
+		res.Capabilities = append(res.Capabilities, &csi.PluginCapability{
+			Type: &csi.PluginCapability_Service_{
+				Service: &csi.PluginCapability_Service{
+					Type: csi.PluginCapability_Service_VOLUME_ACCESSIBILITY_CONSTRAINTS,
+				},
+			},
+		})
+	}
+	return res, nil
 }
 
 // Probe checks the state of the connection to kubernetes API

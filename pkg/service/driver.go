@@ -30,11 +30,13 @@ func NewKubevirtCSIDriver() *KubevirtCSIDriver {
 }
 
 // WithIdentityService configures the Identity Service of the KubeVirtCSIDriver
-// with the provided clientset and provisioner name.
+// with the provided clientset. With enableTopology it reports that volumes are
+// not accessible from every node.
 func (d *KubevirtCSIDriver) WithIdentityService(
 	identityClientset kubernetes.Interface,
+	enableTopology bool,
 ) *KubevirtCSIDriver {
-	d.IdentityService = NewIdentityService(identityClientset)
+	d.IdentityService = NewIdentityService(identityClientset, enableTopology)
 	return d
 }
 
@@ -47,6 +49,7 @@ func (d *KubevirtCSIDriver) WithControllerService(
 	storageClassEnforcement util.StorageClassEnforcement,
 	vmiHotplugFallback bool,
 	dvProvisioningCheckTimeout time.Duration,
+	enableTopology bool,
 ) *KubevirtCSIDriver {
 	d.ControllerService = NewControllerService(
 		virtClient,
@@ -55,15 +58,18 @@ func (d *KubevirtCSIDriver) WithControllerService(
 		storageClassEnforcement,
 		vmiHotplugFallback,
 		dvProvisioningCheckTimeout,
+		enableTopology,
 	)
 	return d
 }
 
-// WithNodeService creates a NodeService targeting the provided node.
+// WithNodeService creates a NodeService targeting the provided node in the
+// provided zone. With an empty zone the node reports none.
 func (d *KubevirtCSIDriver) WithNodeService(
 	nodeID string,
+	zone string,
 ) *KubevirtCSIDriver {
-	d.NodeService = NewNodeService(nodeID)
+	d.NodeService = NewNodeService(nodeID, zone)
 	return d
 }
 

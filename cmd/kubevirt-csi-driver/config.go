@@ -32,6 +32,9 @@ type config struct {
 	// management-cluster DataVolume for early provisioning failures before
 	// returning success optimistically.  See --dv-provisioning-check-timeout.
 	dvProvisioningCheckTimeout time.Duration
+	// enableTopology makes the driver report the zone of tenant nodes and
+	// volumes.  See --enable-topology.
+	enableTopology bool
 
 	// Client section.
 	tenantConfig            *rest.Config
